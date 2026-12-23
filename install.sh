@@ -136,10 +136,20 @@ async def stream(req):
         pass
     return res
 
+async def poster(req):
+    m = db['movies'].get(req.match_info['id'])
+    if not m or not db['open']:
+        raise web.HTTPNotFound()
+    msg = await bot.get_messages(db['admin'], ids=m['msg'])
+    img = await bot.download_media(msg, bytes, thumb=-1) if msg and msg.media else None
+    if not img:
+        raise web.HTTPNotFound()
+    return web.Response(body=img, content_type='image/jpeg')
+
 async def main():
     await bot.start(bot_token=os.environ['BOT_TOKEN'])
     app = web.Application()
-    app.add_routes([web.get('/api/movies', listing), web.get('/v/{id}', stream)])
+    app.add_routes([web.get('/api/movies', listing), web.get('/v/{id}', stream), web.get('/p/{id}', poster)])
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, '0.0.0.0', int(os.environ['PORT'])).start()
