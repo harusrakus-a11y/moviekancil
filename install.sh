@@ -33,6 +33,19 @@ db = {'name': 'MovieKancil', 'open': True, 'admin': None, 'next': 1, 'movies': {
 if os.path.exists(DB):
     db.update(json.load(open(DB)))
 
+def dev_name():
+    try:
+        return open(D + '/dev.txt', encoding='utf-8').read().strip()
+    except OSError:
+        return 'Shazrin Amri'
+
+def split_cat(text):
+    """'Tajuk (2025) #Aksi' -> ('Tajuk (2025)', 'Aksi')"""
+    m = re.search(r'#(\w+)', text)
+    if not m:
+        return text, ''
+    return ' '.join((text[:m.start()] + text[m.end():]).split()), m[1].title()
+
 def split_year(text):
     """'Tajuk (2024)' atau 'Tajuk 2024' -> ('Tajuk', 2024)"""
     m = re.search(r'[\s._\-]*[\(\[]?\b((?:19|20)\d\d)\b[\)\]]?\s*(\.mp4)?$', text, re.I)
@@ -53,7 +66,9 @@ def save():
 bot = TelegramClient(D + '/bot', int(os.environ['API_ID']), os.environ['API_HASH'])
 
 HELP = ('Hantar video MP4 dengan caption = tajuk movie (tahun).\n'
-        'Contoh: Kancil Hero (2025)\n'
+        'Contoh: Kancil Hero (2025) #Aksi\n'
+        'Poster: hantar gambar, caption = nombor movie\n'
+        '/kategori 3 Komedi\n/dev Nama - teks developer\n'
         '/list - senarai\n/buang 3 - buang movie\n/tajuk 3 Nama Baru\n/tahun 3 2025 - set tahun\n'
         '/nama Nama Apps\n/tutup - tutup apps\n/buka - buka apps')
 
@@ -70,19 +85,25 @@ async def on_msg(e):
         return
     if e.sender_id != db['admin']:
         return
+    if e.file and (e.file.mime_type or '').startswith('image/'):
+        if text not in db['movies']:
+            return await e.reply('Caption gambar mesti nombor movie, contoh: 3 (tengok /list)')
+        db['movies'][text]['poster'] = e.id
+        save()
+        return await e.reply('Poster disimpan.')
     if e.file:
         if e.file.mime_type != 'video/mp4':
             return await e.reply('Format MP4 je.')
         i = str(db['next'])
         db['next'] += 1
-        title = text or e.file.name or 'Movie ' + i
+        title, cat = split_cat(text or e.file.name or 'Movie ' + i)
         title, year = split_year(title)
-        db['movies'][i] = {'title': title, 'year': year, 'msg': e.id, 'size': e.file.size}
+        db['movies'][i] = {'title': title, 'year': year, 'cat': cat, 'msg': e.id, 'size': e.file.size}
         save()
         return await e.reply(f"Ditambah: {i}. {title} [{year or 'tiada tahun'}]")
     num, _, rest = arg.partition(' ')
     if cmd == '/list':
-        out = '\n'.join(f"{i}. {info(m)[0]} [{info(m)[1] or '-'}]" for i, m in db['movies'].items())
+        out = '\n'.join(f"{i}. {info(m)[0]} [{info(m)[1] or '-'}] {m.get('cat', '')}" for i, m in db['movies'].items())
         await e.reply(out[:4000] or 'Belum ada movie.')
     elif cmd == '/buang' and num in db['movies']:
         del db['movies'][num]
@@ -99,6 +120,14 @@ async def on_msg(e):
         m['title'], m['year'] = title, year or info(m)[1]
         save()
         await e.reply('Tajuk ditukar.')
+    elif cmd == '/kategori' and num in db['movies']:
+        db['movies'][num]['cat'] = rest.strip().lstrip('#').title()
+        save()
+        await e.reply('Kategori ditukar.')
+    elif cmd == '/dev' and arg:
+        with open(D + '/dev.txt', 'w', encoding='utf-8') as f:
+            f.write(arg)
+        await e.reply('Teks developer ditukar.')
     elif cmd == '/nama' and arg:
         db['name'] = arg
         save()
@@ -111,9 +140,9 @@ async def on_msg(e):
         await e.reply(HELP)
 
 async def listing(req):
-    movies = [{'id': i, 'title': info(m)[0], 'year': info(m)[1]}
+    movies = [{'id': i, 'title': info(m)[0], 'year': info(m)[1], 'cat': m.get('cat', '')}
               for i, m in db['movies'].items()] if db['open'] else []
-    return web.json_response({'name': db['name'], 'open': db['open'], 'movies': movies})
+    return web.json_response({'name': db['name'], 'dev': dev_name(), 'open': db['open'], 'movies': movies})
 
 def parse_range(header, size):
     m = re.fullmatch(r'bytes=(\d*)-(\d*)', header or '')
@@ -162,7 +191,8 @@ async def poster(req):
     m = db['movies'].get(req.match_info['id'])
     if not m or not db['open']:
         raise web.HTTPNotFound()
-    msg = await bot.get_messages(db['admin'], ids=m['msg'])
+    own = m.get('poster')
+    msg = await bot.get_messages(db['admin'], ids=own or m['msg'])
     img = await bot.download_media(msg, bytes, thumb=-1) if msg and msg.media else None
     if not img:
         raise web.HTTPNotFound()
@@ -180,6 +210,13 @@ async def main():
 bot.loop.run_until_complete(main())
 PY
 mkdir -p $D/data
+cat > /usr/local/bin/mkdev <<'SH'
+#!/bin/sh
+# tukar teks developer dalam apps: mkdev Nama Baru
+[ -n "$*" ] || { echo "Guna: mkdev Nama Baru"; exit 1; }
+echo "$*" > /opt/moviekancil/data/dev.txt && chown mkancil: /opt/moviekancil/data/dev.txt && echo "Siap. Refresh apps."
+SH
+chmod 755 /usr/local/bin/mkdev
 chown -R mkancil: $D/data
 chmod 700 $D/data
 cat > /etc/systemd/system/moviekancil.service <<UNIT

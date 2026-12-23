@@ -5,6 +5,8 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -25,7 +27,7 @@ public class Main extends Activity {
     static final int ORANGE = 0xFFFF8A00, PINK = 0xFFFF2D6F;
 
     static class Movie {
-        String id, title;
+        String id, title, cat;
         int year;
     }
 
@@ -39,6 +41,10 @@ public class Main extends Activity {
     TextView title, status;
     EditText search;
     int selected = -1; // -1 semua, 0 tanpa tahun
+    String cat = ""; // kosong = semua kategori
+    String dev = "";
+    LinearLayout catChips;
+    SharedPreferences saved;
 
     int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
 
@@ -76,6 +82,7 @@ public class Main extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        saved = getSharedPreferences("tonton", MODE_PRIVATE);
         getWindow().setStatusBarColor(0xFF08080E);
         getWindow().setNavigationBarColor(0xFF08080E);
 
@@ -129,6 +136,13 @@ public class Main extends Activity {
         chipScroll.setHorizontalScrollBarEnabled(false);
         chipScroll.addView(chips);
         root.addView(chipScroll);
+
+        catChips = new LinearLayout(this);
+        catChips.setPadding(dp(10), dp(4), dp(10), dp(4));
+        HorizontalScrollView catScroll = new HorizontalScrollView(this);
+        catScroll.setHorizontalScrollBarEnabled(false);
+        catScroll.addView(catChips);
+        root.addView(catScroll);
 
         status = text("", 15, 0xFFCCCCD8);
         status.setGravity(Gravity.CENTER);
@@ -213,15 +227,19 @@ public class Main extends Activity {
                     m.id = j.getString("id");
                     m.title = j.getString("title");
                     m.year = j.optInt("year", 0);
+                    m.cat = j.optString("cat", "");
                     fresh.add(m);
                 }
                 String name = o.getString("name");
+                String who = o.optString("dev", "");
                 boolean open = o.getBoolean("open");
                 runOnUiThread(() -> {
                     title.setText(name);
                     movies.clear();
                     movies.addAll(fresh);
                     selected = -1;
+                    cat = "";
+                    dev = who;
                     buildChips();
                     show();
                     if (!open) {
@@ -247,26 +265,37 @@ public class Main extends Activity {
 
     String yearName(int y) { return y == 0 ? "Lain-lain" : String.valueOf(y); }
 
+    TextView chip(String s, boolean on, Runnable pick) {
+        TextView c = text(s, 13, Color.WHITE);
+        c.setTypeface(Typeface.DEFAULT_BOLD);
+        c.setPadding(dp(16), dp(7), dp(16), dp(7));
+        c.setBackground(on ? accent(20) : round(0x22FFFFFF, 20));
+        c.setOnClickListener(v -> {
+            pick.run();
+            buildChips();
+            show();
+        });
+        press(c);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+        p.setMargins(dp(4), 0, dp(4), 0);
+        c.setLayoutParams(p);
+        return c;
+    }
+
     void buildChips() {
         chips.removeAllViews();
+        catChips.removeAllViews();
         if (movies.isEmpty()) return;
+        TreeSet<String> cats = new TreeSet<>();
+        for (Movie m : movies) if (!m.cat.isEmpty()) cats.add(m.cat);
+        if (!cats.isEmpty()) {
+            catChips.addView(chip("Semua jenis", cat.isEmpty(), () -> cat = ""));
+            for (final String s : cats) catChips.addView(chip(s, cat.equals(s), () -> cat = s));
+        }
         List<Integer> all = years();
         all.add(0, -1);
-        for (final int y : all) {
-            TextView c = text(y == -1 ? "Semua" : yearName(y), 14, Color.WHITE);
-            c.setTypeface(Typeface.DEFAULT_BOLD);
-            c.setPadding(dp(18), dp(8), dp(18), dp(8));
-            c.setBackground(y == selected ? accent(20) : round(0x22FFFFFF, 20));
-            c.setOnClickListener(v -> {
-                selected = y;
-                buildChips();
-                show();
-            });
-            press(c);
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
-            p.setMargins(dp(4), 0, dp(4), 0);
-            chips.addView(c, p);
-        }
+        for (final int y : all)
+            chips.addView(chip(y == -1 ? "Semua" : yearName(y), y == selected, () -> selected = y));
     }
 
     void show() {
@@ -275,34 +304,38 @@ public class Main extends Activity {
         String q = search.getText().toString().trim().toLowerCase();
         List<Movie> found = new ArrayList<>();
         for (Movie m : movies)
-            if (m.title.toLowerCase().contains(q) && (selected == -1 || m.year == selected)) found.add(m);
+            if (m.title.toLowerCase().contains(q) && (selected == -1 || m.year == selected)
+                    && (cat.isEmpty() || m.cat.equals(cat))) found.add(m);
         status.setText("Tiada video.");
         status.setVisibility(found.isEmpty() ? View.VISIBLE : View.GONE);
-        if (found.isEmpty()) return;
+        if (found.isEmpty()) {
+            footer();
+            return;
+        }
 
         int order = 0;
-        if (q.isEmpty() && selected == -1) {
+        if (q.isEmpty() && selected == -1 && cat.isEmpty()) {
             View hero = hero(found.get(0));
             list.addView(hero);
             enter(hero, order++);
+            List<Movie> resume = new ArrayList<>();
+            for (Movie m : found) if (saved.getInt("pos_" + m.id, 0) > 0) resume.add(m);
+            if (!resume.isEmpty()) {
+                list.addView(label("Sambung tonton"));
+                list.addView(row(resume));
+            }
             for (int y : years()) {
                 List<Movie> group = new ArrayList<>();
                 for (Movie m : found) if (m.year == y) group.add(m);
                 View head = label(yearName(y));
                 list.addView(head);
                 enter(head, order);
-                LinearLayout row = new LinearLayout(this);
-                row.setPadding(dp(10), 0, dp(10), 0);
-                for (Movie m : group)
-                    row.addView(card(m, dp(105)), new LinearLayout.LayoutParams(dp(172), -2));
-                HorizontalScrollView h = new HorizontalScrollView(this);
-                h.setHorizontalScrollBarEnabled(false);
-                h.addView(row);
+                View h = row(group);
                 list.addView(h);
                 enter(h, order++);
             }
         } else {
-            list.addView(label(selected == -1 ? "Carian" : yearName(selected)));
+            list.addView(label(selected != -1 ? yearName(selected) : cat.isEmpty() ? "Carian" : cat));
             LinearLayout row = null;
             for (int i = 0; i < found.size(); i++) {
                 if (i % 2 == 0) {
@@ -316,6 +349,32 @@ public class Main extends Activity {
             if (found.size() % 2 == 1)
                 row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         }
+        footer();
+    }
+
+    View row(List<Movie> group) {
+        LinearLayout r = new LinearLayout(this);
+        r.setPadding(dp(10), 0, dp(10), 0);
+        for (Movie m : group)
+            r.addView(card(m, dp(105)), new LinearLayout.LayoutParams(dp(172), -2));
+        HorizontalScrollView h = new HorizontalScrollView(this);
+        h.setHorizontalScrollBarEnabled(false);
+        h.addView(r);
+        return h;
+    }
+
+    void footer() {
+        if (dev.isEmpty()) return;
+        TextView f = text("Developer: " + dev, 13, 0xFFBBBBC8);
+        f.setGravity(Gravity.CENTER);
+        f.setPadding(dp(16), dp(28), dp(16), dp(8));
+        list.addView(f, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    /* Bila balik dari player, kemas kini "Sambung tonton" */
+    @Override protected void onResume() {
+        super.onResume();
+        if (!movies.isEmpty()) show();
     }
 
     View label(String s) {
@@ -344,7 +403,13 @@ public class Main extends Activity {
         pool.execute(() -> {
             try {
                 byte[] d = get("/p/" + id);
-                Bitmap bmp = BitmapFactory.decodeByteArray(d, 0, d.length);
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(d, 0, d.length, o);
+                o.inSampleSize = 1;
+                while (o.outWidth / o.inSampleSize > 1000) o.inSampleSize *= 2;
+                o.inJustDecodeBounds = false;
+                Bitmap bmp = BitmapFactory.decodeByteArray(d, 0, d.length, o);
                 if (bmp == null) return;
                 posters.put(id, bmp);
                 runOnUiThread(() -> {
@@ -358,7 +423,8 @@ public class Main extends Activity {
     }
 
     void play(Movie m) {
-        startActivity(new Intent(this, Player.class).putExtra("url", SERVER + "/v/" + m.id));
+        startActivity(new Intent(this, Player.class)
+                .putExtra("url", SERVER + "/v/" + m.id).putExtra("id", m.id).putExtra("title", m.title));
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 
@@ -424,6 +490,14 @@ public class Main extends Activity {
         pic.setBackground(round(0x33FFFFFF, 14));
         pic.setClipToOutline(true);
         pic.addView(poster(m), new FrameLayout.LayoutParams(-1, -1));
+        int pos = saved.getInt("pos_" + m.id, 0), dur = saved.getInt("dur_" + m.id, 0);
+        if (pos > 0 && dur > 0) {
+            ProgressBar p = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            p.setMax(dur);
+            p.setProgress(pos);
+            p.setProgressTintList(ColorStateList.valueOf(ORANGE));
+            pic.addView(p, new FrameLayout.LayoutParams(-1, dp(8), Gravity.BOTTOM));
+        }
         box.addView(pic, new LinearLayout.LayoutParams(-1, height));
         TextView t = text(m.title, 13, Color.WHITE);
         t.setSingleLine(true);

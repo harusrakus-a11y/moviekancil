@@ -1,4 +1,5 @@
 plugins { id "com.android.application" version "8.5.2" }
+def pass = System.getenv("KEYSTORE_PASS")
 android {
     namespace "my.kancil.movie"
     compileSdk 34
@@ -6,7 +7,19 @@ android {
         applicationId "my.kancil.movie"
         minSdk 23
         targetSdk 34
-        versionCode 2
-        versionName "2.0"
+        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger() + 10)
+        versionName "3.0"
+    }
+    // kunci tandatangan tetap, supaya update tak perlu uninstall
+    if (pass) {
+        signingConfigs {
+            debug {
+                storeFile rootProject.file("key.p12")
+                storeType "pkcs12"
+                storePassword pass
+                keyAlias "kancil"
+                keyPassword pass
+            }
+        }
     }
 }
