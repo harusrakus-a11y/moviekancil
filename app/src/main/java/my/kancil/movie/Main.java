@@ -1,12 +1,18 @@
 package my.kancil.movie;
 
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.*;
+import android.util.LruCache;
 import android.view.*;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.*;
 import org.json.*;
 import java.io.*;
@@ -16,58 +22,127 @@ import java.util.concurrent.*;
 
 public class Main extends Activity {
     static final String SERVER = "http://43.156.120.217:8090";
+    static final int ORANGE = 0xFFFF8A00, PINK = 0xFFFF2D6F;
+
+    static class Movie {
+        String id, title;
+        int year;
+    }
+
     final ExecutorService pool = Executors.newFixedThreadPool(4);
-    final List<String[]> movies = new ArrayList<>();
-    LinearLayout list;
+    final List<Movie> movies = new ArrayList<>();
+    final LruCache<String, Bitmap> posters = new LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        @Override protected int sizeOf(String k, Bitmap v) { return v.getByteCount(); }
+    };
+    LinearLayout list, chips;
+    ScrollView scroll;
     TextView title, status;
     EditText search;
+    int selected = -1; // -1 semua, 0 tanpa tahun
 
     int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
 
+    /* Latar belakang: bulatan warna yang bergerak perlahan */
+    static class Aurora extends View {
+        final int[] colors = {0x66FF8A00, 0x55FF2D6F, 0x554B3BFF, 0x3300C2FF};
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        RadialGradient[] glow;
+        float radius;
+
+        Aurora(Context c) { super(c); }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            radius = Math.max(w, 1) * 0.85f;
+            glow = new RadialGradient[colors.length];
+            for (int i = 0; i < colors.length; i++)
+                glow[i] = new RadialGradient(0, 0, radius, colors[i], colors[i] & 0x00FFFFFF, Shader.TileMode.CLAMP);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            c.drawColor(0xFF08080E);
+            double t = SystemClock.uptimeMillis() / 5000.0;
+            for (int i = 0; i < glow.length; i++) {
+                float x = (float) (getWidth() * (0.5 + 0.45 * Math.sin(t * (0.6 + i * 0.17) + i * 1.9)));
+                float y = (float) (getHeight() * (0.15 + i * 0.24 + 0.12 * Math.cos(t * (0.5 + i * 0.13) + i)));
+                c.save();
+                c.translate(x, y);
+                paint.setShader(glow[i]);
+                c.drawCircle(0, 0, radius, paint);
+                c.restore();
+            }
+            postInvalidateDelayed(33);
+        }
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        getWindow().setStatusBarColor(0xFF08080E);
+        getWindow().setNavigationBarColor(0xFF08080E);
+
+        FrameLayout frame = new FrameLayout(this);
+        frame.addView(new Aurora(this), new FrameLayout.LayoutParams(-1, -1));
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xFF0B0B0F);
         root.setFitsSystemWindows(true);
+        frame.addView(root, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout bar = new LinearLayout(this);
-        bar.setPadding(dp(16), dp(12), dp(16), dp(8));
+        bar.setPadding(dp(16), dp(14), dp(16), dp(10));
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        title = text("MovieKancil", 24, 0xFFFF8A00);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title = text("MovieKancil", 26, Color.WHITE);
+        title.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
+        title.getPaint().setShader(new LinearGradient(0, 0, dp(200), 0, ORANGE, PINK, Shader.TileMode.CLAMP));
         bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView reload = text("\u21BB", 26, Color.WHITE);
-        reload.setPadding(dp(12), 0, dp(4), 0);
-        reload.setOnClickListener(v -> load());
-        bar.addView(reload);
+        final TextView reload = text("\u21BB", 22, Color.WHITE);
+        reload.setGravity(Gravity.CENTER);
+        reload.setBackground(round(0x33FFFFFF, 21));
+        reload.setOnClickListener(v -> {
+            ObjectAnimator.ofFloat(reload, "rotation", 0f, 360f).setDuration(600).start();
+            posters.evictAll();
+            load();
+        });
+        press(reload);
+        bar.addView(reload, new LinearLayout.LayoutParams(dp(42), dp(42)));
         root.addView(bar);
 
         search = new EditText(this);
-        search.setHint("Cari tajuk...");
-        search.setHintTextColor(0xFF888888);
+        search.setHint("\uD83D\uDD0D  Cari tajuk...");
+        search.setHintTextColor(0xFFAAAAB8);
         search.setTextColor(Color.WHITE);
+        search.setTextSize(15);
         search.setSingleLine(true);
+        search.setBackground(round(0x26FFFFFF, 24));
+        search.setPadding(dp(18), dp(12), dp(18), dp(12));
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int c, int d) {}
             public void onTextChanged(CharSequence s, int a, int c, int d) {}
             public void afterTextChanged(Editable e) { show(); }
         });
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
-        sp.setMargins(dp(12), 0, dp(12), dp(4));
+        sp.setMargins(dp(14), 0, dp(14), dp(10));
         root.addView(search, sp);
 
-        status = text("", 15, 0xFFAAAAAA);
+        chips = new LinearLayout(this);
+        chips.setPadding(dp(10), 0, dp(10), dp(4));
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.addView(chips);
+        root.addView(chipScroll);
+
+        status = text("", 15, 0xFFCCCCD8);
         status.setGravity(Gravity.CENTER);
-        root.addView(status);
+        status.setPadding(0, dp(8), 0, 0);
+        root.addView(status, new LinearLayout.LayoutParams(-1, -2));
 
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(8), dp(4), dp(8), dp(24));
-        ScrollView scroll = new ScrollView(this);
+        list.setPadding(0, 0, 0, dp(32));
+        scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(list);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
+        setContentView(frame);
         load();
     }
 
@@ -77,6 +152,37 @@ public class Main extends Activity {
         t.setTextSize(size);
         t.setTextColor(color);
         return t;
+    }
+
+    GradientDrawable round(int color, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radius));
+        return g;
+    }
+
+    GradientDrawable accent(int radius) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ORANGE, PINK});
+        g.setCornerRadius(dp(radius));
+        return g;
+    }
+
+    /* Kesan tekan: kecil sikit, lepas tu kembali */
+    void press(View view) {
+        view.setOnTouchListener((v, e) -> {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(120).start();
+            else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL)
+                v.animate().scaleX(1f).scaleY(1f).setDuration(180).start();
+            return false;
+        });
+    }
+
+    void enter(View v, int order) {
+        v.setAlpha(0f);
+        v.setTranslationY(dp(30));
+        v.animate().alpha(1f).translationY(0).setStartDelay(Math.min(order, 8) * 70L)
+                .setDuration(420).setInterpolator(new DecelerateInterpolator()).start();
     }
 
     byte[] get(String path) throws IOException {
@@ -94,15 +200,20 @@ public class Main extends Activity {
     }
 
     void load() {
+        status.setVisibility(View.VISIBLE);
         status.setText("Memuatkan...");
         pool.execute(() -> {
             try {
                 JSONObject o = new JSONObject(new String(get("/api/movies"), "UTF-8"));
                 JSONArray a = o.getJSONArray("movies");
-                List<String[]> fresh = new ArrayList<>();
+                List<Movie> fresh = new ArrayList<>();
                 for (int i = a.length() - 1; i >= 0; i--) {
-                    JSONObject m = a.getJSONObject(i);
-                    fresh.add(new String[]{m.getString("id"), m.getString("title")});
+                    JSONObject j = a.getJSONObject(i);
+                    Movie m = new Movie();
+                    m.id = j.getString("id");
+                    m.title = j.getString("title");
+                    m.year = j.optInt("year", 0);
+                    fresh.add(m);
                 }
                 String name = o.getString("name");
                 boolean open = o.getBoolean("open");
@@ -110,73 +221,217 @@ public class Main extends Activity {
                     title.setText(name);
                     movies.clear();
                     movies.addAll(fresh);
+                    selected = -1;
+                    buildChips();
                     show();
-                    if (!open) status.setText("Apps ditutup sekejap.");
+                    if (!open) {
+                        status.setVisibility(View.VISIBLE);
+                        status.setText("Apps ditutup sekejap.");
+                    }
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> status.setText("Tak dapat sambung server. Tekan \u21BB"));
+                runOnUiThread(() -> {
+                    status.setVisibility(View.VISIBLE);
+                    status.setText("Tak dapat sambung server. Tekan \u21BB");
+                });
             }
         });
+    }
+
+    /* Tahun terbaru dulu, yang tanpa tahun (0) paling bawah */
+    List<Integer> years() {
+        TreeSet<Integer> set = new TreeSet<>(Collections.reverseOrder());
+        for (Movie m : movies) set.add(m.year);
+        return new ArrayList<>(set);
+    }
+
+    String yearName(int y) { return y == 0 ? "Lain-lain" : String.valueOf(y); }
+
+    void buildChips() {
+        chips.removeAllViews();
+        if (movies.isEmpty()) return;
+        List<Integer> all = years();
+        all.add(0, -1);
+        for (final int y : all) {
+            TextView c = text(y == -1 ? "Semua" : yearName(y), 14, Color.WHITE);
+            c.setTypeface(Typeface.DEFAULT_BOLD);
+            c.setPadding(dp(18), dp(8), dp(18), dp(8));
+            c.setBackground(y == selected ? accent(20) : round(0x22FFFFFF, 20));
+            c.setOnClickListener(v -> {
+                selected = y;
+                buildChips();
+                show();
+            });
+            press(c);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+            p.setMargins(dp(4), 0, dp(4), 0);
+            chips.addView(c, p);
+        }
     }
 
     void show() {
         list.removeAllViews();
+        scroll.scrollTo(0, 0);
         String q = search.getText().toString().trim().toLowerCase();
-        List<String[]> found = new ArrayList<>();
-        for (String[] m : movies) if (m[1].toLowerCase().contains(q)) found.add(m);
-        status.setText(found.isEmpty() ? "Tiada video." : "");
+        List<Movie> found = new ArrayList<>();
+        for (Movie m : movies)
+            if (m.title.toLowerCase().contains(q) && (selected == -1 || m.year == selected)) found.add(m);
+        status.setText("Tiada video.");
+        status.setVisibility(found.isEmpty() ? View.VISIBLE : View.GONE);
         if (found.isEmpty()) return;
-        int i = 0;
-        if (q.isEmpty()) {
-            list.addView(label("Terbaru"));
-            list.addView(card(found.get(0), dp(210)), new LinearLayout.LayoutParams(-1, -2));
-            i = 1;
-            if (found.size() > 1) list.addView(label("Lagi untuk ditonton"));
-        }
-        LinearLayout row = null;
-        for (int n = 0; i < found.size(); i++, n++) {
-            if (n % 2 == 0) {
-                row = new LinearLayout(this);
-                list.addView(row);
+
+        int order = 0;
+        if (q.isEmpty() && selected == -1) {
+            View hero = hero(found.get(0));
+            list.addView(hero);
+            enter(hero, order++);
+            for (int y : years()) {
+                List<Movie> group = new ArrayList<>();
+                for (Movie m : found) if (m.year == y) group.add(m);
+                View head = label(yearName(y));
+                list.addView(head);
+                enter(head, order);
+                LinearLayout row = new LinearLayout(this);
+                row.setPadding(dp(10), 0, dp(10), 0);
+                for (Movie m : group)
+                    row.addView(card(m, dp(105)), new LinearLayout.LayoutParams(dp(172), -2));
+                HorizontalScrollView h = new HorizontalScrollView(this);
+                h.setHorizontalScrollBarEnabled(false);
+                h.addView(row);
+                list.addView(h);
+                enter(h, order++);
             }
-            row.addView(card(found.get(i), dp(110)), new LinearLayout.LayoutParams(0, -2, 1));
-            if (i == found.size() - 1 && n % 2 == 0)
+        } else {
+            list.addView(label(selected == -1 ? "Carian" : yearName(selected)));
+            LinearLayout row = null;
+            for (int i = 0; i < found.size(); i++) {
+                if (i % 2 == 0) {
+                    row = new LinearLayout(this);
+                    row.setPadding(dp(10), 0, dp(10), 0);
+                    list.addView(row);
+                    enter(row, order++);
+                }
+                row.addView(card(found.get(i), dp(108)), new LinearLayout.LayoutParams(0, -2, 1));
+            }
+            if (found.size() % 2 == 1)
                 row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         }
     }
 
-    TextView label(String s) {
-        TextView t = text(s, 18, Color.WHITE);
+    View label(String s) {
+        LinearLayout l = new LinearLayout(this);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        l.setPadding(dp(14), dp(16), dp(14), dp(6));
+        View mark = new View(this);
+        mark.setBackground(accent(3));
+        l.addView(mark, new LinearLayout.LayoutParams(dp(5), dp(20)));
+        TextView t = text(s, 19, Color.WHITE);
         t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(dp(4), dp(12), 0, dp(4));
-        return t;
+        t.setPadding(dp(10), 0, 0, 0);
+        l.addView(t);
+        return l;
     }
 
-    View card(String[] m, int height) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(4), dp(4), dp(4), dp(8));
+    ImageView poster(Movie m) {
         ImageView img = new ImageView(this);
         img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF23232B);
-        bg.setCornerRadius(dp(10));
-        img.setBackground(bg);
-        img.setClipToOutline(true);
-        box.addView(img, new LinearLayout.LayoutParams(-1, height));
-        TextView t = text(m[1], 14, Color.WHITE);
-        t.setSingleLine(true);
-        t.setEllipsize(TextUtils.TruncateAt.END);
-        t.setPadding(dp(2), dp(4), 0, 0);
-        box.addView(t);
-        box.setOnClickListener(v -> startActivity(new Intent(this, Player.class).putExtra("url", SERVER + "/v/" + m[0])));
+        final String id = m.id;
+        Bitmap cached = posters.get(id);
+        if (cached != null) {
+            img.setImageBitmap(cached);
+            return img;
+        }
         pool.execute(() -> {
             try {
-                byte[] d = get("/p/" + m[0]);
+                byte[] d = get("/p/" + id);
                 Bitmap bmp = BitmapFactory.decodeByteArray(d, 0, d.length);
-                runOnUiThread(() -> img.setImageBitmap(bmp));
+                if (bmp == null) return;
+                posters.put(id, bmp);
+                runOnUiThread(() -> {
+                    img.setAlpha(0f);
+                    img.setImageBitmap(bmp);
+                    img.animate().alpha(1f).setDuration(400).start();
+                });
             } catch (Exception ignored) {}
         });
+        return img;
+    }
+
+    void play(Movie m) {
+        startActivity(new Intent(this, Player.class).putExtra("url", SERVER + "/v/" + m.id));
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+    }
+
+    View hero(Movie m) {
+        FrameLayout box = new FrameLayout(this);
+        box.setBackground(round(0xFF1C1C28, 20));
+        box.setClipToOutline(true);
+
+        ImageView img = poster(m);
+        FrameLayout inner = new FrameLayout(this);
+        inner.addView(img, new FrameLayout.LayoutParams(-1, -1));
+        box.addView(inner, new FrameLayout.LayoutParams(-1, -1));
+        ValueAnimator zoom = ValueAnimator.ofFloat(1f, 1.12f);
+        zoom.setDuration(9000);
+        zoom.setRepeatCount(ValueAnimator.INFINITE);
+        zoom.setRepeatMode(ValueAnimator.REVERSE);
+        zoom.addUpdateListener(a -> {
+            float s = (Float) a.getAnimatedValue();
+            inner.setScaleX(s);
+            inner.setScaleY(s);
+        });
+        inner.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View v) { zoom.start(); }
+            public void onViewDetachedFromWindow(View v) { zoom.cancel(); }
+        });
+
+        View shade = new View(this);
+        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{0xF0000000, 0x55000000, 0x00000000}));
+        box.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setPadding(dp(16), dp(16), dp(16), dp(16));
+        TextView name = text(m.title, 22, Color.WHITE);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(name);
+        info.addView(text(m.year == 0 ? "Terbaru" : "Terbaru \u2022 " + m.year, 13, 0xFFDDDDE5));
+        TextView go = text("\u25B6  Tonton", 15, Color.WHITE);
+        go.setTypeface(Typeface.DEFAULT_BOLD);
+        go.setBackground(accent(22));
+        go.setPadding(dp(24), dp(10), dp(24), dp(10));
+        LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(-2, -2);
+        gp.topMargin = dp(10);
+        info.addView(go, gp);
+        box.addView(info, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+        box.setOnClickListener(v -> play(m));
+        press(box);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(240));
+        p.setMargins(dp(14), dp(6), dp(14), 0);
+        box.setLayoutParams(p);
+        return box;
+    }
+
+    View card(Movie m, int height) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(5), dp(5), dp(5), dp(8));
+        FrameLayout pic = new FrameLayout(this);
+        pic.setBackground(round(0x33FFFFFF, 14));
+        pic.setClipToOutline(true);
+        pic.addView(poster(m), new FrameLayout.LayoutParams(-1, -1));
+        box.addView(pic, new LinearLayout.LayoutParams(-1, height));
+        TextView t = text(m.title, 13, Color.WHITE);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setPadding(dp(4), dp(6), dp(4), 0);
+        box.addView(t);
+        box.setOnClickListener(v -> play(m));
+        press(box);
         return box;
     }
 }

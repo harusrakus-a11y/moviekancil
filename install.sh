@@ -33,6 +33,18 @@ db = {'name': 'MovieKancil', 'open': True, 'admin': None, 'next': 1, 'movies': {
 if os.path.exists(DB):
     db.update(json.load(open(DB)))
 
+def split_year(text):
+    """'Tajuk (2024)' atau 'Tajuk 2024' -> ('Tajuk', 2024)"""
+    m = re.search(r'[\s._\-]*[\(\[]?\b((?:19|20)\d\d)\b[\)\]]?\s*(\.mp4)?$', text, re.I)
+    if not m or not text[:m.start()].strip():
+        return text, 0
+    return text[:m.start()].strip(), int(m[1])
+
+def info(m):
+    if 'year' in m:
+        return m['title'], m['year']
+    return split_year(m['title'])
+
 def save():
     with open(DB + '.tmp', 'w') as f:
         json.dump(db, f)
@@ -40,8 +52,9 @@ def save():
 
 bot = TelegramClient(D + '/bot', int(os.environ['API_ID']), os.environ['API_HASH'])
 
-HELP = ('Hantar video MP4 dengan caption = tajuk movie.\n'
-        '/list - senarai\n/buang 3 - buang movie\n/tajuk 3 Nama Baru\n'
+HELP = ('Hantar video MP4 dengan caption = tajuk movie (tahun).\n'
+        'Contoh: Kancil Hero (2025)\n'
+        '/list - senarai\n/buang 3 - buang movie\n/tajuk 3 Nama Baru\n/tahun 3 2025 - set tahun\n'
         '/nama Nama Apps\n/tutup - tutup apps\n/buka - buka apps')
 
 @bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
@@ -63,19 +76,27 @@ async def on_msg(e):
         i = str(db['next'])
         db['next'] += 1
         title = text or e.file.name or 'Movie ' + i
-        db['movies'][i] = {'title': title, 'msg': e.id, 'size': e.file.size}
+        title, year = split_year(title)
+        db['movies'][i] = {'title': title, 'year': year, 'msg': e.id, 'size': e.file.size}
         save()
-        return await e.reply(f'Ditambah: {i}. {title}')
+        return await e.reply(f"Ditambah: {i}. {title} [{year or 'tiada tahun'}]")
     num, _, rest = arg.partition(' ')
     if cmd == '/list':
-        out = '\n'.join(f"{i}. {m['title']}" for i, m in db['movies'].items())
+        out = '\n'.join(f"{i}. {info(m)[0]} [{info(m)[1] or '-'}]" for i, m in db['movies'].items())
         await e.reply(out[:4000] or 'Belum ada movie.')
     elif cmd == '/buang' and num in db['movies']:
         del db['movies'][num]
         save()
         await e.reply('Dibuang.')
+    elif cmd == '/tahun' and num in db['movies'] and re.fullmatch(r'(19|20)\d\d', rest):
+        m = db['movies'][num]
+        m['title'], m['year'] = info(m)[0], int(rest)
+        save()
+        await e.reply('Tahun ditukar.')
     elif cmd == '/tajuk' and num in db['movies'] and rest:
-        db['movies'][num]['title'] = rest
+        m = db['movies'][num]
+        title, year = split_year(rest)
+        m['title'], m['year'] = title, year or info(m)[1]
         save()
         await e.reply('Tajuk ditukar.')
     elif cmd == '/nama' and arg:
@@ -90,7 +111,8 @@ async def on_msg(e):
         await e.reply(HELP)
 
 async def listing(req):
-    movies = [{'id': i, 'title': m['title']} for i, m in db['movies'].items()] if db['open'] else []
+    movies = [{'id': i, 'title': info(m)[0], 'year': info(m)[1]}
+              for i, m in db['movies'].items()] if db['open'] else []
     return web.json_response({'name': db['name'], 'open': db['open'], 'movies': movies})
 
 def parse_range(header, size):
