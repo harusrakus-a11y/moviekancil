@@ -41,7 +41,7 @@ def dev_name():
         return 'Shazrin Amri'
 
 def split_cat(text):
-    """'Tajuk (2025) #Aksi' -> ('Tajuk (2025)', 'Aksi')"""
+    \"\"\"'Tajuk (2025) #Aksi' -> ('Tajuk (2025)', 'Aksi')\"\"\"
     m = re.search(r'#(\w+)', text)
     if not m:
         return text, ''
@@ -54,6 +54,7 @@ TYPES = {'mp4': 'video/mp4', 'm4v': 'video/mp4', 'mkv': 'video/x-matroska', 'web
          'mp3': 'audio/mpeg', 'm4a': 'audio/mp4', 'aac': 'audio/aac', 'wav': 'audio/wav',
          'ogg': 'audio/ogg', 'opus': 'audio/ogg', 'flac': 'audio/flac'}
 EXT_RE = re.compile(r'\.(' + '|'.join(TYPES) + r')$', re.I)
+STREAM_RE = re.compile(r'\.(m3u8|mpd|m3u)(\?|$)', re.I)
 
 def media_type(f):
     mime = f.mime_type or ''
@@ -62,11 +63,8 @@ def media_type(f):
     m = EXT_RE.search(f.name or '')
     return TYPES[m[1].lower()] if m else None
 
-# link yang boleh main dalam player: server sendiri sahaja
-OWN_HOSTS = {'43.156.120.217'}
-
 def check_link(url):
-    """-> 'play' (server sendiri), 'web' (buka website rasmi) atau None (ditolak)"""
+    \"\"\"-> 'play' (main dalam player) atau 'web' (buka website) jika URL sah\"\"\"
     try:
         u = urlparse(url)
         host = u.hostname
@@ -74,16 +72,14 @@ def check_link(url):
         return None
     if u.scheme not in ('http', 'https') or not host or ' ' in url:
         return None
-    if host in OWN_HOSTS:
+    if EXT_RE.search(u.path) or STREAM_RE.search(url):
         return 'play'
-    if EXT_RE.search(u.path) or u.path.lower().endswith(('.m3u8', '.mpd')):
-        return None
     return 'web'
 
 EP_RE = re.compile(r'(?:\bs\d{1,2})?(?:\b|(?<=\d))(?:episod|episode|ep|e(?=\d))\s*[\-:#]?\s*(\d{1,4})\b', re.I)
 
 def split_ep(text):
-    """'Nama Drama EP3 (2025)' -> ('Nama Drama (2025)', 3)"""
+    \"\"\"'Nama Drama EP3 (2025)' -> ('Nama Drama (2025)', 3)\"\"\"
     text = ' '.join(EXT_RE.sub('', text).replace('_', ' ').split())
     m = EP_RE.search(text)
     if not m:
@@ -95,7 +91,7 @@ def episodes(title):
     return [m for m in db['movies'].values() if m.get('ep') and info(m)[0].lower() == title.lower()]
 
 def split_year(text):
-    """'Tajuk (2024)' atau 'Tajuk 2024' -> ('Tajuk', 2024)"""
+    \"\"\"'Tajuk (2024)' atau 'Tajuk 2024' -> ('Tajuk', 2024)\"\"\"
     m = re.search(r'[\s._\-]*[\(\[]?\b((?:19|20)\d\d)\b[\)\]]?\s*(\.mp4)?$', text, re.I)
     if not m or not text[:m.start()].strip():
         return text, 0
@@ -191,7 +187,7 @@ async def on_msg(e):
             return await e.reply('Cara guna: /link Filter | Tajuk | https://...')
         kind = check_link(part[2])
         if not kind:
-            return await e.reply('Link ditolak. Link video mesti dari server sendiri; link luar mesti halaman website.')
+            return await e.reply('Link tidak sah. Pastikan guna http:// atau https://.')
         i = str(db['next'])
         db['next'] += 1
         title, year = split_year(part[1])
