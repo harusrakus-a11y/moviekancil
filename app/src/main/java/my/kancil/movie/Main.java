@@ -3,6 +3,7 @@ package my.kancil.movie;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
@@ -87,6 +88,7 @@ public class Main extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         saved = getSharedPreferences("tonton", MODE_PRIVATE);
+        L.load(this);
         getWindow().setStatusBarColor(0xFF08080E);
         getWindow().setNavigationBarColor(0xFF08080E);
 
@@ -114,11 +116,20 @@ public class Main extends Activity {
             load();
         });
         press(reload);
+        TextView langButton = text(L.CODES[L.lang], 13, Color.WHITE);
+        langButton.setTypeface(Typeface.DEFAULT_BOLD);
+        langButton.setGravity(Gravity.CENTER);
+        langButton.setBackground(round(0x33FFFFFF, 21));
+        langButton.setOnClickListener(v -> chooseLanguage());
+        press(langButton);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        lp.rightMargin = dp(10);
+        bar.addView(langButton, lp);
         bar.addView(reload, new LinearLayout.LayoutParams(dp(42), dp(42)));
         root.addView(bar);
 
         search = new EditText(this);
-        search.setHint("\uD83D\uDD0D  Cari tajuk...");
+        search.setHint("\uD83D\uDD0D  " + L.t("Cari tajuk...", "Cari judul...", "Search title..."));
         search.setHintTextColor(0xFFAAAAB8);
         search.setTextColor(Color.WHITE);
         search.setTextSize(15);
@@ -162,6 +173,18 @@ public class Main extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(frame);
         load();
+        if (!saved.contains("lang")) chooseLanguage(); // kali pertama buka apps
+    }
+
+    void chooseLanguage() {
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Bahasa / Language")
+                .setSingleChoiceItems(L.NAMES, L.lang, (d, which) -> {
+                    L.save(this, which);
+                    d.dismiss();
+                    recreate();
+                })
+                .show();
     }
 
     TextView text(String s, int size, int color) {
@@ -219,7 +242,7 @@ public class Main extends Activity {
 
     void load() {
         status.setVisibility(View.VISIBLE);
-        status.setText("Memuatkan...");
+        status.setText(L.t("Memuatkan...", "Memuat...", "Loading..."));
         pool.execute(() -> {
             try {
                 JSONObject o = new JSONObject(new String(get("/api/movies"), "UTF-8"));
@@ -250,13 +273,13 @@ public class Main extends Activity {
                     show();
                     if (!open) {
                         status.setVisibility(View.VISIBLE);
-                        status.setText("Apps ditutup sekejap.");
+                        status.setText(L.t("Apps ditutup sekejap.", "Aplikasi ditutup sementara.", "App is temporarily closed."));
                     }
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     status.setVisibility(View.VISIBLE);
-                    status.setText("Tak dapat sambung server. Tekan \u21BB");
+                    status.setText(L.t("Tak dapat sambung server. Tekan", "Tidak bisa terhubung ke server. Tekan", "Cannot reach the server. Tap") + " \u21BB");
                 });
             }
         });
@@ -304,7 +327,7 @@ public class Main extends Activity {
         return new ArrayList<>(set);
     }
 
-    String yearName(int y) { return y == 0 ? "Lain-lain" : String.valueOf(y); }
+    String yearName(int y) { return y == 0 ? L.t("Lain-lain", "Lainnya", "Others") : String.valueOf(y); }
 
     TextView chip(String s, boolean on, Runnable pick) {
         TextView c = text(s, 13, Color.WHITE);
@@ -330,13 +353,13 @@ public class Main extends Activity {
         TreeSet<String> cats = new TreeSet<>();
         for (Movie m : movies) if (!m.cat.isEmpty()) cats.add(m.cat);
         if (!cats.isEmpty()) {
-            catChips.addView(chip("Semua jenis", cat.isEmpty(), () -> cat = ""));
+            catChips.addView(chip(L.t("Semua jenis", "Semua genre", "All genres"), cat.isEmpty(), () -> cat = ""));
             for (final String s : cats) catChips.addView(chip(s, cat.equals(s), () -> cat = s));
         }
         List<Integer> all = years();
         all.add(0, -1);
         for (final int y : all)
-            chips.addView(chip(y == -1 ? "Semua" : yearName(y), y == selected, () -> selected = y));
+            chips.addView(chip(y == -1 ? L.t("Semua", "Semua", "All") : yearName(y), y == selected, () -> selected = y));
     }
 
     void show() {
@@ -347,7 +370,7 @@ public class Main extends Activity {
         for (Movie m : movies)
             if (m.title.toLowerCase().contains(q) && (selected == -1 || m.year == selected)
                     && (cat.isEmpty() || m.cat.equals(cat))) found.add(m);
-        status.setText("Tiada video.");
+        status.setText(L.t("Tiada video.", "Tidak ada video.", "No videos."));
         status.setVisibility(found.isEmpty() ? View.VISIBLE : View.GONE);
         if (found.isEmpty()) {
             footer();
@@ -362,7 +385,7 @@ public class Main extends Activity {
             List<Movie> resume = new ArrayList<>();
             for (Movie m : found) if (started(m)) resume.add(m);
             if (!resume.isEmpty()) {
-                list.addView(label("Sambung tonton"));
+                list.addView(label(L.t("Sambung tonton", "Lanjutkan menonton", "Continue watching")));
                 list.addView(row(resume));
             }
             for (int y : years()) {
@@ -376,7 +399,7 @@ public class Main extends Activity {
                 enter(h, order++);
             }
         } else {
-            list.addView(label(selected != -1 ? yearName(selected) : cat.isEmpty() ? "Carian" : cat));
+            list.addView(label(selected != -1 ? yearName(selected) : cat.isEmpty() ? L.t("Carian", "Pencarian", "Search") : cat));
             LinearLayout row = null;
             for (int i = 0; i < found.size(); i++) {
                 if (i % 2 == 0) {
@@ -406,7 +429,7 @@ public class Main extends Activity {
 
     void footer() {
         if (dev.isEmpty()) return;
-        TextView f = text("Developer: " + dev, 13, 0xFFBBBBC8);
+        TextView f = text(L.t("Developer", "Pengembang", "Developer") + ": " + dev, 13, 0xFFBBBBC8);
         f.setGravity(Gravity.CENTER);
         f.setPadding(dp(16), dp(28), dp(16), dp(8));
         list.addView(f, new LinearLayout.LayoutParams(-1, -2));
@@ -474,7 +497,7 @@ public class Main extends Activity {
         for (int i = 0; i < ids.length; i++) {
             Movie m = queue.get(i);
             ids[i] = m.id;
-            names[i] = m.ep == 0 ? m.title : m.title + " - Episod " + m.ep;
+            names[i] = m.ep == 0 ? m.title : m.title + " - " + L.t("Episod", "Episode", "Episode") + " " + m.ep;
         }
         startActivity(new Intent(this, Player.class)
                 .putExtra("ids", ids).putExtra("names", names).putExtra("index", index));
@@ -493,8 +516,8 @@ public class Main extends Activity {
             final int index = i;
             Movie e = drama.eps.get(i);
             int pos = saved.getInt("pos_" + e.id, 0);
-            String note = pos > 0 ? "   • sambung" : saved.getBoolean("done_" + e.id, false) ? "   ✓" : "";
-            TextView r = text("▶   Episod " + e.ep + note, 16, Color.WHITE);
+            String note = pos > 0 ? "   \u2022 " + L.t("sambung", "lanjutkan", "resume") : saved.getBoolean("done_" + e.id, false) ? "   ✓" : "";
+            TextView r = text("\u25B6   " + L.t("Episod", "Episode", "Episode") + " " + e.ep + note, 16, Color.WHITE);
             r.setPadding(dp(18), dp(15), dp(18), dp(15));
             r.setBackground(pos > 0 ? accent(14) : round(0x22FFFFFF, 14));
             r.setOnClickListener(v -> watch(drama.eps, index));
@@ -550,8 +573,8 @@ public class Main extends Activity {
         name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(name);
-        info.addView(text(m.year == 0 ? "Terbaru" : "Terbaru \u2022 " + m.year, 13, 0xFFDDDDE5));
-        TextView go = text("\u25B6  Tonton", 15, Color.WHITE);
+        info.addView(text(L.t("Terbaru", "Terbaru", "Latest") + (m.year == 0 ? "" : " \u2022 " + m.year), 13, 0xFFDDDDE5));
+        TextView go = text("\u25B6  " + L.t("Tonton", "Tonton", "Watch"), 15, Color.WHITE);
         go.setTypeface(Typeface.DEFAULT_BOLD);
         go.setBackground(accent(22));
         go.setPadding(dp(24), dp(10), dp(24), dp(10));
@@ -591,7 +614,7 @@ public class Main extends Activity {
         t.setPadding(dp(4), dp(6), dp(4), 0);
         box.addView(t);
         if (m.eps != null) {
-            TextView n = text(m.eps.size() + " episod", 12, ORANGE);
+            TextView n = text(m.eps.size() + " " + L.t("episod", "episode", "episodes"), 12, ORANGE);
             n.setPadding(dp(4), 0, dp(4), 0);
             box.addView(n);
         }

@@ -49,6 +49,7 @@ public class Player extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         saved = getSharedPreferences("tonton", MODE_PRIVATE);
+        L.load(this);
         ids = getIntent().getStringArrayExtra("ids");
         names = getIntent().getStringArrayExtra("names");
         index = getIntent().getIntExtra("index", 0);
@@ -145,7 +146,7 @@ public class Player extends Activity {
         video.setOnErrorListener((p, x, y) -> {
             ready = false;
             wait.setVisibility(View.GONE);
-            Toast.makeText(this, "Video tak dapat dimainkan.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, L.t("Video tak dapat dimainkan.", "Video tidak bisa diputar.", "This video cannot be played."), Toast.LENGTH_LONG).show();
             finish();
             return true;
         });
