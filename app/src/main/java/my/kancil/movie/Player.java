@@ -80,9 +80,14 @@ public class Player extends Activity {
 
         controls = new FrameLayout(this);
         TextView name = label(names[index], 18);
-        name.setPadding(dp(24), dp(16), dp(24), dp(16));
+        name.setPadding(dp(8), dp(4), dp(8), 0);
         name.setShadowLayer(8, 0, 0, Color.BLACK);
-        controls.addView(name, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT));
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.setPadding(dp(16), dp(10), dp(16), 0);
+        head.addView(new Badge(this), new LinearLayout.LayoutParams(-2, -2));
+        head.addView(name);
+        controls.addView(head, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT));
 
         LinearLayout middle = new LinearLayout(this);
         middle.setGravity(Gravity.CENTER);

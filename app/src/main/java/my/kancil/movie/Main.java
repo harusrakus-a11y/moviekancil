@@ -46,9 +46,9 @@ public class Main extends Activity {
     EditText search;
     int selected = -1; // -1 semua, 0 tanpa tahun
     String cat = ""; // kosong = semua kategori
-    String dev = "";
     LinearLayout catChips;
     Dialog sheet;
+    Badge badge;
     Movie openDrama;
     int openSeason; // 0 = pilih sendiri
     SharedPreferences saved;
@@ -102,8 +102,13 @@ public class Main extends Activity {
         root.setFitsSystemWindows(true);
         frame.addView(root, new FrameLayout.LayoutParams(-1, -1));
 
+        badge = new Badge(this);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
+        bp.setMargins(dp(9), dp(6), dp(9), 0);
+        root.addView(badge, bp);
+
         LinearLayout bar = new LinearLayout(this);
-        bar.setPadding(dp(16), dp(14), dp(16), dp(10));
+        bar.setPadding(dp(16), dp(4), dp(16), dp(10));
         bar.setGravity(Gravity.CENTER_VERTICAL);
         title = text("MovieKancil", 26, Color.WHITE);
         title.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
@@ -180,13 +185,25 @@ public class Main extends Activity {
 
     void chooseLanguage() {
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("Bahasa / Language")
+                .setCustomTitle(languageTitle())
                 .setSingleChoiceItems(L.NAMES, L.lang, (d, which) -> {
                     L.save(this, which);
                     d.dismiss();
                     recreate();
                 })
                 .show();
+    }
+
+    View languageTitle() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(10), dp(10), dp(10), 0);
+        box.addView(new Badge(this), new LinearLayout.LayoutParams(-2, -2));
+        TextView t = text("Bahasa / Language", 19, Color.WHITE);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(dp(14), dp(10), dp(14), dp(4));
+        box.addView(t);
+        return box;
     }
 
     TextView text(String s, int size, int color) {
@@ -273,7 +290,7 @@ public class Main extends Activity {
                     movies.addAll(grouped);
                     selected = -1;
                     cat = "";
-                    dev = who;
+                    badge.setName(who);
                     buildChips();
                     show();
                     if (!open) {
@@ -377,10 +394,7 @@ public class Main extends Activity {
                     && (cat.isEmpty() || m.cat.equals(cat))) found.add(m);
         status.setText(L.t("Tiada video.", "Tidak ada video.", "No videos."));
         status.setVisibility(found.isEmpty() ? View.VISIBLE : View.GONE);
-        if (found.isEmpty()) {
-            footer();
-            return;
-        }
+        if (found.isEmpty()) return;
 
         int order = 0;
         if (q.isEmpty() && selected == -1 && cat.isEmpty()) {
@@ -418,7 +432,6 @@ public class Main extends Activity {
             if (found.size() % 2 == 1)
                 row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         }
-        footer();
     }
 
     View row(List<Movie> group) {
@@ -430,14 +443,6 @@ public class Main extends Activity {
         h.setHorizontalScrollBarEnabled(false);
         h.addView(r);
         return h;
-    }
-
-    void footer() {
-        if (dev.isEmpty()) return;
-        TextView f = text(L.t("Developer", "Pengembang", "Developer") + ": " + dev, 13, 0xFFBBBBC8);
-        f.setGravity(Gravity.CENTER);
-        f.setPadding(dp(16), dp(28), dp(16), dp(8));
-        list.addView(f, new LinearLayout.LayoutParams(-1, -2));
     }
 
     /* Bila balik dari player, kemas kini "Sambung tonton" */
@@ -521,6 +526,7 @@ public class Main extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(14), dp(10), dp(14), dp(24));
+        box.addView(new Badge(this), new LinearLayout.LayoutParams(-2, -2));
         box.addView(label(drama.title));
         TreeSet<Integer> seasons = new TreeSet<>();
         for (Movie e : drama.eps) seasons.add(e.season);
