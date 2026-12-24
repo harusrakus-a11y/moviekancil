@@ -3,6 +3,7 @@ package my.kancil.movie;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -28,7 +29,8 @@ public class Main extends Activity {
 
     static class Movie {
         String id, title, cat;
-        int year;
+        int year, ep;
+        List<Movie> eps; // isi kalau drama
     }
 
     final ExecutorService pool = Executors.newFixedThreadPool(4);
@@ -44,6 +46,8 @@ public class Main extends Activity {
     String cat = ""; // kosong = semua kategori
     String dev = "";
     LinearLayout catChips;
+    Dialog sheet;
+    Movie openDrama;
     SharedPreferences saved;
 
     int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
@@ -228,15 +232,17 @@ public class Main extends Activity {
                     m.title = j.getString("title");
                     m.year = j.optInt("year", 0);
                     m.cat = j.optString("cat", "");
+                    m.ep = j.optInt("ep", 0);
                     fresh.add(m);
                 }
+                List<Movie> grouped = group(fresh);
                 String name = o.getString("name");
                 String who = o.optString("dev", "");
                 boolean open = o.getBoolean("open");
                 runOnUiThread(() -> {
                     title.setText(name);
                     movies.clear();
-                    movies.addAll(fresh);
+                    movies.addAll(grouped);
                     selected = -1;
                     cat = "";
                     dev = who;
@@ -254,6 +260,41 @@ public class Main extends Activity {
                 });
             }
         });
+    }
+
+    /* Kumpul episod ikut nama drama */
+    static List<Movie> group(List<Movie> all) {
+        List<Movie> out = new ArrayList<>();
+        Map<String, List<Movie>> dramas = new LinkedHashMap<>();
+        for (Movie m : all) {
+            if (m.ep == 0) {
+                out.add(m);
+                continue;
+            }
+            String key = m.title.toLowerCase();
+            List<Movie> eps = dramas.get(key);
+            if (eps == null) {
+                eps = new ArrayList<>();
+                dramas.put(key, eps);
+                out.add(m); // tempat duduk drama = episod paling baru diupload
+            }
+            eps.add(m);
+        }
+        for (int i = 0; i < out.size(); i++) {
+            Movie m = out.get(i);
+            if (m.ep == 0) continue;
+            List<Movie> eps = dramas.get(m.title.toLowerCase());
+            Collections.sort(eps, (x, y) -> x.ep - y.ep);
+            eps.get(0).eps = eps;
+            out.set(i, eps.get(0));
+        }
+        return out;
+    }
+
+    boolean started(Movie m) {
+        if (m.eps == null) return saved.getInt("pos_" + m.id, 0) > 0;
+        for (Movie e : m.eps) if (saved.getInt("pos_" + e.id, 0) > 0) return true;
+        return false;
     }
 
     /* Tahun terbaru dulu, yang tanpa tahun (0) paling bawah */
@@ -319,7 +360,7 @@ public class Main extends Activity {
             list.addView(hero);
             enter(hero, order++);
             List<Movie> resume = new ArrayList<>();
-            for (Movie m : found) if (saved.getInt("pos_" + m.id, 0) > 0) resume.add(m);
+            for (Movie m : found) if (started(m)) resume.add(m);
             if (!resume.isEmpty()) {
                 list.addView(label("Sambung tonton"));
                 list.addView(row(resume));
@@ -375,6 +416,7 @@ public class Main extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (!movies.isEmpty()) show();
+        if (openDrama != null) episodes(openDrama);
     }
 
     View label(String s) {
@@ -423,9 +465,53 @@ public class Main extends Activity {
     }
 
     void play(Movie m) {
+        if (m.eps != null) episodes(m);
+        else watch(Collections.singletonList(m), 0);
+    }
+
+    void watch(List<Movie> queue, int index) {
+        String[] ids = new String[queue.size()], names = new String[queue.size()];
+        for (int i = 0; i < ids.length; i++) {
+            Movie m = queue.get(i);
+            ids[i] = m.id;
+            names[i] = m.ep == 0 ? m.title : m.title + " - Episod " + m.ep;
+        }
         startActivity(new Intent(this, Player.class)
-                .putExtra("url", SERVER + "/v/" + m.id).putExtra("id", m.id).putExtra("title", m.title));
+                .putExtra("ids", ids).putExtra("names", names).putExtra("index", index));
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+    }
+
+    /* Senarai episod, naik dari bawah */
+    void episodes(Movie drama) {
+        if (sheet != null) sheet.dismiss();
+        openDrama = drama;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(10), dp(14), dp(24));
+        box.addView(label(drama.title));
+        for (int i = 0; i < drama.eps.size(); i++) {
+            final int index = i;
+            Movie e = drama.eps.get(i);
+            int pos = saved.getInt("pos_" + e.id, 0);
+            String note = pos > 0 ? "   • sambung" : saved.getBoolean("done_" + e.id, false) ? "   ✓" : "";
+            TextView r = text("▶   Episod " + e.ep + note, 16, Color.WHITE);
+            r.setPadding(dp(18), dp(15), dp(18), dp(15));
+            r.setBackground(pos > 0 ? accent(14) : round(0x22FFFFFF, 14));
+            r.setOnClickListener(v -> watch(drama.eps, index));
+            press(r);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+            p.topMargin = dp(8);
+            box.addView(r, p);
+            enter(r, i);
+        }
+        ScrollView s = new ScrollView(this);
+        s.addView(box);
+        s.setBackgroundColor(0xFF12121A);
+        sheet = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
+        sheet.setContentView(s);
+        sheet.setOnCancelListener(d -> openDrama = null);
+        sheet.getWindow().getAttributes().windowAnimations = android.R.style.Animation_InputMethod;
+        sheet.show();
     }
 
     View hero(Movie m) {
@@ -490,7 +576,7 @@ public class Main extends Activity {
         pic.setBackground(round(0x33FFFFFF, 14));
         pic.setClipToOutline(true);
         pic.addView(poster(m), new FrameLayout.LayoutParams(-1, -1));
-        int pos = saved.getInt("pos_" + m.id, 0), dur = saved.getInt("dur_" + m.id, 0);
+        int pos = m.eps != null ? 0 : saved.getInt("pos_" + m.id, 0), dur = saved.getInt("dur_" + m.id, 0);
         if (pos > 0 && dur > 0) {
             ProgressBar p = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
             p.setMax(dur);
@@ -504,6 +590,11 @@ public class Main extends Activity {
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setPadding(dp(4), dp(6), dp(4), 0);
         box.addView(t);
+        if (m.eps != null) {
+            TextView n = text(m.eps.size() + " episod", 12, ORANGE);
+            n.setPadding(dp(4), 0, dp(4), 0);
+            box.addView(n);
+        }
         box.setOnClickListener(v -> play(m));
         press(box);
         return box;

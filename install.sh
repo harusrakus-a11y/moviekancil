@@ -46,6 +46,20 @@ def split_cat(text):
         return text, ''
     return ' '.join((text[:m.start()] + text[m.end():]).split()), m[1].title()
 
+EP_RE = re.compile(r'(?:\bs\d{1,2})?(?:\b|(?<=\d))(?:episod|episode|ep|e(?=\d))\s*[\-:#]?\s*(\d{1,4})\b', re.I)
+
+def split_ep(text):
+    """'Nama Drama EP3 (2025)' -> ('Nama Drama (2025)', 3)"""
+    text = ' '.join(re.sub(r'\.mp4$', '', text, flags=re.I).replace('_', ' ').split())
+    m = EP_RE.search(text)
+    if not m:
+        return text, 0
+    rest = ' '.join((text[:m.start()] + ' ' + text[m.end():]).split())
+    return rest.strip(' -:|.'), int(m[1])
+
+def episodes(title):
+    return [m for m in db['movies'].values() if m.get('ep') and info(m)[0].lower() == title.lower()]
+
 def split_year(text):
     """'Tajuk (2024)' atau 'Tajuk 2024' -> ('Tajuk', 2024)"""
     m = re.search(r'[\s._\-]*[\(\[]?\b((?:19|20)\d\d)\b[\)\]]?\s*(\.mp4)?$', text, re.I)
@@ -67,6 +81,9 @@ bot = TelegramClient(D + '/bot', int(os.environ['API_ID']), os.environ['API_HASH
 
 HELP = ('Hantar video MP4 dengan caption = tajuk movie (tahun).\n'
         'Contoh: Kancil Hero (2025) #Aksi\n'
+        'Drama: Nama Drama EP1 (2025) #Melayu\n'
+        'Upload banyak episod: /drama Nama Drama (2025) #Melayu, hantar semua video ikut turutan, lepas tu /siap\n'
+        '/buangdrama Nama Drama\n'
         'Poster: hantar gambar, caption = nombor movie\n'
         '/kategori 3 Komedi\n/dev Nama - teks developer\n'
         '/list - senarai\n/buang 3 - buang movie\n/tajuk 3 Nama Baru\n/tahun 3 2025 - set tahun\n'
@@ -88,7 +105,9 @@ async def on_msg(e):
     if e.file and (e.file.mime_type or '').startswith('image/'):
         if text not in db['movies']:
             return await e.reply('Caption gambar mesti nombor movie, contoh: 3 (tengok /list)')
-        db['movies'][text]['poster'] = e.id
+        m = db['movies'][text]
+        for x in (episodes(info(m)[0]) if m.get('ep') else [m]):
+            x['poster'] = e.id
         save()
         return await e.reply('Poster disimpan.')
     if e.file:
@@ -96,15 +115,56 @@ async def on_msg(e):
             return await e.reply('Format MP4 je.')
         i = str(db['next'])
         db['next'] += 1
-        title, cat = split_cat(text or e.file.name or 'Movie ' + i)
-        title, year = split_year(title)
-        db['movies'][i] = {'title': title, 'year': year, 'cat': cat, 'msg': e.id, 'size': e.file.size}
+        drama = db.get('drama')
+        if drama:
+            # nombor episod ambil dari caption / nama fail, kalau tiada ikut turutan
+            ep = split_ep(text or e.file.name or '')[1]
+            if not ep:
+                ep = max((m['ep'] for m in episodes(drama['title'])), default=0) + 1
+            title, year, cat = drama['title'], drama['year'], drama['cat']
+        else:
+            title, cat = split_cat(text or e.file.name or 'Movie ' + i)
+            title, ep = split_ep(title)
+            title, year = split_year(title)
+            title = title or 'Drama ' + i
+        item = {'title': title, 'year': year, 'cat': cat, 'msg': e.id, 'size': e.file.size}
+        if ep:
+            item['ep'] = ep
+            old = episodes(title)
+            if old:
+                # ikut maklumat drama yang sama
+                item['title'] = old[0]['title']
+                item['year'] = year or old[0].get('year', 0)
+                item['cat'] = cat or old[0].get('cat', '')
+                if 'poster' in old[0]:
+                    item['poster'] = old[0]['poster']
+        db['movies'][i] = item
         save()
-        return await e.reply(f"Ditambah: {i}. {title} [{year or 'tiada tahun'}]")
+        name = f'{title} - Episod {ep}' if ep else title
+        return await e.reply(f"Ditambah: {i}. {name} [{item['year'] or 'tiada tahun'}]")
     num, _, rest = arg.partition(' ')
     if cmd == '/list':
-        out = '\n'.join(f"{i}. {info(m)[0]} [{info(m)[1] or '-'}] {m.get('cat', '')}" for i, m in db['movies'].items())
-        await e.reply(out[:4000] or 'Belum ada movie.')
+        out = '\n'.join(f"{i}. {info(m)[0]}{' EP' + str(m['ep']) if m.get('ep') else ''} [{info(m)[1] or '-'}] {m.get('cat', '')}" for i, m in db['movies'].items())
+        for n in range(0, len(out), 4000):
+            await e.reply(out[n:n + 4000])
+        if not out:
+            await e.reply('Belum ada movie.')
+    elif cmd == '/drama' and arg:
+        title, cat = split_cat(arg)
+        title, year = split_year(title)
+        db['drama'] = {'title': title, 'year': year, 'cat': cat}
+        save()
+        await e.reply(f'Mod drama: {title}. Hantar video episod ikut turutan. Bila habis, taip /siap')
+    elif cmd == '/siap':
+        db['drama'] = None
+        save()
+        await e.reply('Siap. Video lepas ni dikira macam biasa.')
+    elif cmd == '/buangdrama' and arg:
+        found = [i for i, m in db['movies'].items() if m.get('ep') and info(m)[0].lower() == arg.strip().lower()]
+        for i in found:
+            del db['movies'][i]
+        save()
+        await e.reply(f'{len(found)} episod dibuang.')
     elif cmd == '/buang' and num in db['movies']:
         del db['movies'][num]
         save()
@@ -140,7 +200,7 @@ async def on_msg(e):
         await e.reply(HELP)
 
 async def listing(req):
-    movies = [{'id': i, 'title': info(m)[0], 'year': info(m)[1], 'cat': m.get('cat', '')}
+    movies = [{'id': i, 'title': info(m)[0], 'year': info(m)[1], 'cat': m.get('cat', ''), 'ep': m.get('ep', 0)}
               for i, m in db['movies'].items()] if db['open'] else []
     return web.json_response({'name': db['name'], 'dev': dev_name(), 'open': db['open'], 'movies': movies})
 

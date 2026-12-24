@@ -20,6 +20,8 @@ public class Player extends Activity {
     ProgressBar wait;
     SharedPreferences saved;
     String id;
+    String[] ids, names;
+    int index;
     int position, duration;
     boolean ready, dragging;
     final Handler handler = new Handler(Looper.getMainLooper());
@@ -47,7 +49,10 @@ public class Player extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         saved = getSharedPreferences("tonton", MODE_PRIVATE);
-        id = getIntent().getStringExtra("id");
+        ids = getIntent().getStringArrayExtra("ids");
+        names = getIntent().getStringArrayExtra("names");
+        index = getIntent().getIntExtra("index", 0);
+        id = ids[index];
         position = b != null ? b.getInt("pos") : saved.getInt("pos_" + id, 0);
 
         FrameLayout root = new FrameLayout(this);
@@ -73,7 +78,7 @@ public class Player extends Activity {
         root.addView(touch, new FrameLayout.LayoutParams(-1, -1));
 
         controls = new FrameLayout(this);
-        TextView name = label(getIntent().getStringExtra("title"), 18);
+        TextView name = label(names[index], 18);
         name.setPadding(dp(24), dp(16), dp(24), dp(16));
         name.setShadowLayer(8, 0, 0, Color.BLACK);
         controls.addView(name, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT));
@@ -132,7 +137,9 @@ public class Player extends Activity {
         });
         video.setOnCompletionListener(p -> {
             ready = false;
-            saved.edit().remove("pos_" + id).remove("dur_" + id).apply();
+            saved.edit().remove("pos_" + id).remove("dur_" + id).putBoolean("done_" + id, true).apply();
+            // drama: terus ke episod seterusnya
+            if (index + 1 < ids.length) startActivity(getIntent().putExtra("index", index + 1));
             finish();
         });
         video.setOnErrorListener((p, x, y) -> {
@@ -142,7 +149,7 @@ public class Player extends Activity {
             finish();
             return true;
         });
-        video.setVideoURI(Uri.parse(getIntent().getStringExtra("url")));
+        video.setVideoURI(Uri.parse(Main.SERVER + "/v/" + id));
         handler.post(tick);
     }
 
