@@ -31,7 +31,7 @@ public class Main extends Activity {
     static class Movie {
         String id, title, cat, url;
         boolean web;
-        int year, ep;
+        int year, ep, season;
         List<Movie> eps; // isi kalau drama
     }
 
@@ -50,6 +50,7 @@ public class Main extends Activity {
     LinearLayout catChips;
     Dialog sheet;
     Movie openDrama;
+    int openSeason; // 0 = pilih sendiri
     SharedPreferences saved;
 
     int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
@@ -257,6 +258,7 @@ public class Main extends Activity {
                     m.year = j.optInt("year", 0);
                     m.cat = j.optString("cat", "");
                     m.ep = j.optInt("ep", 0);
+                    m.season = j.optInt("season", 1);
                     m.url = j.optString("url", "");
                     m.web = j.optBoolean("web", false);
                     fresh.add(m);
@@ -310,7 +312,7 @@ public class Main extends Activity {
             Movie m = out.get(i);
             if (m.ep == 0) continue;
             List<Movie> eps = dramas.get(m.title.toLowerCase());
-            Collections.sort(eps, (x, y) -> x.ep - y.ep);
+            Collections.sort(eps, (x, y) -> x.season != y.season ? x.season - y.season : x.ep - y.ep);
             eps.get(0).eps = eps;
             out.set(i, eps.get(0));
         }
@@ -492,7 +494,10 @@ public class Main extends Activity {
 
     void play(Movie m) {
         if (m.web) startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(m.url)));
-        else if (m.eps != null) episodes(m);
+        else if (m.eps != null) {
+            openSeason = 0;
+            episodes(m);
+        }
         else watch(Collections.singletonList(m), 0);
     }
 
@@ -502,7 +507,7 @@ public class Main extends Activity {
             Movie m = queue.get(i);
             ids[i] = m.id;
             urls[i] = m.url.isEmpty() ? SERVER + "/v/" + m.id : m.url;
-            names[i] = m.ep == 0 ? m.title : m.title + " - " + L.t("Episod", "Episode", "Episode") + " " + m.ep;
+            names[i] = m.ep == 0 ? m.title : m.title + " - S" + m.season + " " + L.t("Episod", "Episode", "Episode") + " " + m.ep;
         }
         startActivity(new Intent(this, Player.class)
                 .putExtra("ids", ids).putExtra("names", names).putExtra("urls", urls).putExtra("index", index));
@@ -517,9 +522,40 @@ public class Main extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(14), dp(10), dp(14), dp(24));
         box.addView(label(drama.title));
+        TreeSet<Integer> seasons = new TreeSet<>();
+        for (Movie e : drama.eps) seasons.add(e.season);
+        if (!seasons.contains(openSeason)) {
+            openSeason = seasons.first();
+            for (Movie e : drama.eps)
+                if (saved.getInt("pos_" + e.id, 0) > 0) openSeason = e.season;
+        }
+        if (seasons.size() > 1) {
+            LinearLayout tabs = new LinearLayout(this);
+            tabs.setPadding(0, dp(6), 0, dp(4));
+            for (final int s : seasons) {
+                TextView c = text(L.t("Musim", "Musim", "Season") + " " + s, 14, Color.WHITE);
+                c.setTypeface(Typeface.DEFAULT_BOLD);
+                c.setPadding(dp(18), dp(9), dp(18), dp(9));
+                c.setBackground(s == openSeason ? accent(20) : round(0x22FFFFFF, 20));
+                c.setOnClickListener(v -> {
+                    openSeason = s;
+                    episodes(drama);
+                });
+                press(c);
+                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, -2);
+                cp.rightMargin = dp(8);
+                tabs.addView(c, cp);
+            }
+            HorizontalScrollView bar = new HorizontalScrollView(this);
+            bar.setHorizontalScrollBarEnabled(false);
+            bar.addView(tabs);
+            box.addView(bar);
+        }
+        int shown = 0;
         for (int i = 0; i < drama.eps.size(); i++) {
             final int index = i;
             Movie e = drama.eps.get(i);
+            if (e.season != openSeason) continue;
             int pos = saved.getInt("pos_" + e.id, 0);
             String note = pos > 0 ? "   \u2022 " + L.t("sambung", "lanjutkan", "resume") : saved.getBoolean("done_" + e.id, false) ? "   ✓" : "";
             TextView r = text("\u25B6   " + L.t("Episod", "Episode", "Episode") + " " + e.ep + note, 16, Color.WHITE);
@@ -530,7 +566,7 @@ public class Main extends Activity {
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
             p.topMargin = dp(8);
             box.addView(r, p);
-            enter(r, i);
+            enter(r, shown++);
         }
         ScrollView s = new ScrollView(this);
         s.addView(box);

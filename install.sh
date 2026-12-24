@@ -41,7 +41,7 @@ def dev_name():
         return 'Shazrin Amri'
 
 def split_cat(text):
-    \"\"\"'Tajuk (2025) #Aksi' -> ('Tajuk (2025)', 'Aksi')\"\"\"
+    """'Tajuk (2025) #Aksi' -> ('Tajuk (2025)', 'Aksi')"""
     m = re.search(r'#(\w+)', text)
     if not m:
         return text, ''
@@ -54,7 +54,6 @@ TYPES = {'mp4': 'video/mp4', 'm4v': 'video/mp4', 'mkv': 'video/x-matroska', 'web
          'mp3': 'audio/mpeg', 'm4a': 'audio/mp4', 'aac': 'audio/aac', 'wav': 'audio/wav',
          'ogg': 'audio/ogg', 'opus': 'audio/ogg', 'flac': 'audio/flac'}
 EXT_RE = re.compile(r'\.(' + '|'.join(TYPES) + r')$', re.I)
-STREAM_RE = re.compile(r'\.(m3u8|mpd|m3u)(\?|$)', re.I)
 
 def media_type(f):
     mime = f.mime_type or ''
@@ -63,8 +62,11 @@ def media_type(f):
     m = EXT_RE.search(f.name or '')
     return TYPES[m[1].lower()] if m else None
 
+# link yang boleh main dalam player: server sendiri sahaja
+OWN_HOSTS = {'43.156.120.217'}
+
 def check_link(url):
-    \"\"\"-> 'play' (main dalam player) atau 'web' (buka website) jika URL sah\"\"\"
+    """-> 'play' (server sendiri), 'web' (buka website rasmi) atau None (ditolak)"""
     try:
         u = urlparse(url)
         host = u.hostname
@@ -72,14 +74,16 @@ def check_link(url):
         return None
     if u.scheme not in ('http', 'https') or not host or ' ' in url:
         return None
-    if EXT_RE.search(u.path) or STREAM_RE.search(url):
+    if host in OWN_HOSTS:
         return 'play'
+    if EXT_RE.search(u.path) or u.path.lower().endswith(('.m3u8', '.mpd')):
+        return None
     return 'web'
 
 EP_RE = re.compile(r'(?:\bs\d{1,2})?(?:\b|(?<=\d))(?:episod|episode|ep|e(?=\d))\s*[\-:#]?\s*(\d{1,4})\b', re.I)
 
 def split_ep(text):
-    \"\"\"'Nama Drama EP3 (2025)' -> ('Nama Drama (2025)', 3)\"\"\"
+    """'Nama Drama EP3 (2025)' -> ('Nama Drama (2025)', 3)"""
     text = ' '.join(EXT_RE.sub('', text).replace('_', ' ').split())
     m = EP_RE.search(text)
     if not m:
@@ -87,11 +91,37 @@ def split_ep(text):
     rest = ' '.join((text[:m.start()] + ' ' + text[m.end():]).split())
     return rest.strip(' -:|.'), int(m[1])
 
+SEASON_RE = re.compile(r"(?<!['’])\b(?:season|musim|s)\s*(\d{1,2})(?!\d)", re.I)
+
+def split_season(text):
+    """'Nama Drama S2' -> ('Nama Drama', 2)"""
+    m = SEASON_RE.search(text)
+    if not m:
+        return text, 0
+    rest = ' '.join((text[:m.start()] + ' ' + text[m.end():]).split())
+    return rest.strip(' -:|.'), int(m[1])
+
+def parse_ep(text):
+    """-> (tajuk, season, episod); season hanya dikira kalau ada episod"""
+    clean = ' '.join(EXT_RE.sub('', text).replace('_', ' ').split())
+    rest, season = split_season(clean)
+    title, ep = split_ep(rest)
+    if not ep:
+        return clean, season, 0
+    return title, season, ep
+
+def name_of(m):
+    title = info(m)[0]
+    return split_season(title)[0] if m.get('ep') else title
+
+def season_of(m):
+    return m.get('season') or split_season(info(m)[0])[1] or 1
+
 def episodes(title):
-    return [m for m in db['movies'].values() if m.get('ep') and info(m)[0].lower() == title.lower()]
+    return [m for m in db['movies'].values() if m.get('ep') and name_of(m).lower() == title.lower()]
 
 def split_year(text):
-    \"\"\"'Tajuk (2024)' atau 'Tajuk 2024' -> ('Tajuk', 2024)\"\"\"
+    """'Tajuk (2024)' atau 'Tajuk 2024' -> ('Tajuk', 2024)"""
     m = re.search(r'[\s._\-]*[\(\[]?\b((?:19|20)\d\d)\b[\)\]]?\s*(\.mp4)?$', text, re.I)
     if not m or not text[:m.start()].strip():
         return text, 0
@@ -112,7 +142,7 @@ bot = TelegramClient(D + '/bot', int(os.environ['API_ID']), os.environ['API_HASH
 HELP = ('Hantar video / MP3 dengan caption = tajuk movie (tahun).\n'
         'Contoh: Kancil Hero (2025) #Aksi\n'
         'Drama: Nama Drama EP1 (2025) #Melayu\n'
-        'Upload banyak episod: /drama Nama Drama (2025) #Melayu, hantar semua video ikut turutan, lepas tu /siap\n'
+        'Upload banyak episod: /drama Nama Drama S2 (2025) #Melayu, hantar semua video ikut turutan, lepas tu /siap\n'
         '/buangdrama Nama Drama\n'
         'Link: /link Filter | Tajuk | https://...\n'
         'Poster: hantar gambar, caption = nombor movie\n'
@@ -137,7 +167,7 @@ async def on_msg(e):
         if text not in db['movies']:
             return await e.reply('Caption gambar mesti nombor movie, contoh: 3 (tengok /list)')
         m = db['movies'][text]
-        for x in (episodes(info(m)[0]) if m.get('ep') else [m]):
+        for x in (episodes(name_of(m)) if m.get('ep') else [m]):
             x['poster'] = e.id
         save()
         return await e.reply('Poster disimpan.')
@@ -150,18 +180,21 @@ async def on_msg(e):
         drama = db.get('drama')
         if drama:
             # nombor episod ambil dari caption / nama fail, kalau tiada ikut turutan
-            ep = split_ep(text or e.file.name or '')[1]
+            _, season, ep = parse_ep(text or e.file.name or '')
+            season = (season if ep else 0) or drama.get('season') or 1
             if not ep:
-                ep = max((m['ep'] for m in episodes(drama['title'])), default=0) + 1
+                ep = max((m['ep'] for m in episodes(drama['title']) if season_of(m) == season), default=0) + 1
             title, year, cat = drama['title'], drama['year'], drama['cat']
         else:
             title, cat = split_cat(text or EXT_RE.sub('', e.file.name or '') or 'Movie ' + i)
-            title, ep = split_ep(title)
+            title, season, ep = parse_ep(title)
             title, year = split_year(title)
+            season = season or 1
             title = title or 'Drama ' + i
         item = {'title': title, 'year': year, 'cat': cat, 'msg': e.id, 'size': e.file.size, 'mime': mime}
         if ep:
             item['ep'] = ep
+            item['season'] = season
             old = episodes(title)
             if old:
                 # ikut maklumat drama yang sama
@@ -172,11 +205,11 @@ async def on_msg(e):
                     item['poster'] = old[0]['poster']
         db['movies'][i] = item
         save()
-        name = f'{title} - Episod {ep}' if ep else title
+        name = f"{item['title']} - S{season} Episod {ep}" if ep else title
         return await e.reply(f"Ditambah: {i}. {name} [{item['year'] or 'tiada tahun'}]")
     num, _, rest = arg.partition(' ')
     if cmd == '/list':
-        out = '\n'.join(f"{i}. {info(m)[0]}{' EP' + str(m['ep']) if m.get('ep') else ''} [{info(m)[1] or '-'}] {m.get('cat', '')}" for i, m in db['movies'].items())
+        out = '\n'.join(f"{i}. {name_of(m)}{f" S{season_of(m)} EP{m['ep']}" if m.get('ep') else ''} [{info(m)[1] or '-'}] {m.get('cat', '')}" for i, m in db['movies'].items())
         for n in range(0, len(out), 4000):
             await e.reply(out[n:n + 4000])
         if not out:
@@ -187,7 +220,7 @@ async def on_msg(e):
             return await e.reply('Cara guna: /link Filter | Tajuk | https://...')
         kind = check_link(part[2])
         if not kind:
-            return await e.reply('Link tidak sah. Pastikan guna http:// atau https://.')
+            return await e.reply('Link ditolak. Link video mesti dari server sendiri; link luar mesti halaman website.')
         i = str(db['next'])
         db['next'] += 1
         title, year = split_year(part[1])
@@ -197,15 +230,20 @@ async def on_msg(e):
     elif cmd == '/drama' and arg:
         title, cat = split_cat(arg)
         title, year = split_year(title)
-        db['drama'] = {'title': title, 'year': year, 'cat': cat}
+        title, season = split_season(title)
+        title, year2 = split_year(title)
+        season = season or 1
+        db['drama'] = {'title': title, 'year': year or year2, 'cat': cat, 'season': season}
         save()
-        await e.reply(f'Mod drama: {title}. Hantar video episod ikut turutan. Bila habis, taip /siap')
+        await e.reply(f'Mod drama: {title} (Season {season}). Hantar video episod ikut turutan. Bila habis, taip /siap')
     elif cmd == '/siap':
         db['drama'] = None
         save()
         await e.reply('Siap. Video lepas ni dikira macam biasa.')
     elif cmd == '/buangdrama' and arg:
-        found = [i for i, m in db['movies'].items() if m.get('ep') and info(m)[0].lower() == arg.strip().lower()]
+        name, season = split_season(arg.strip())
+        found = [i for i, m in db['movies'].items() if m.get('ep') and name_of(m).lower() == name.lower()
+                 and season in (0, season_of(m))]
         for i in found:
             del db['movies'][i]
         save()
@@ -245,7 +283,7 @@ async def on_msg(e):
         await e.reply(HELP)
 
 async def listing(req):
-    movies = [{'id': i, 'title': info(m)[0], 'year': info(m)[1], 'cat': m.get('cat', ''), 'ep': m.get('ep', 0), 'url': m.get('url', ''), 'web': m.get('web', False)}
+    movies = [{'id': i, 'title': name_of(m), 'season': season_of(m) if m.get('ep') else 0, 'year': info(m)[1], 'cat': m.get('cat', ''), 'ep': m.get('ep', 0), 'url': m.get('url', ''), 'web': m.get('web', False)}
               for i, m in db['movies'].items()] if db['open'] else []
     return web.json_response({'name': db['name'], 'dev': dev_name(), 'open': db['open'], 'movies': movies})
 
