@@ -23,6 +23,7 @@ python3 -m venv $D/venv
 $D/venv/bin/pip install -q telethon aiohttp
 cat > $D/server.py <<'PY'
 import asyncio, json, os, re
+from urllib.parse import urlparse
 from aiohttp import web
 from telethon import TelegramClient, events
 
@@ -46,11 +47,44 @@ def split_cat(text):
         return text, ''
     return ' '.join((text[:m.start()] + text[m.end():]).split()), m[1].title()
 
+# semua format video & audio diterima
+TYPES = {'mp4': 'video/mp4', 'm4v': 'video/mp4', 'mkv': 'video/x-matroska', 'webm': 'video/webm',
+         'mov': 'video/quicktime', 'avi': 'video/x-msvideo', '3gp': 'video/3gpp', 'ts': 'video/mp2t',
+         'flv': 'video/x-flv', 'wmv': 'video/x-ms-wmv', 'mpg': 'video/mpeg', 'mpeg': 'video/mpeg',
+         'mp3': 'audio/mpeg', 'm4a': 'audio/mp4', 'aac': 'audio/aac', 'wav': 'audio/wav',
+         'ogg': 'audio/ogg', 'opus': 'audio/ogg', 'flac': 'audio/flac'}
+EXT_RE = re.compile(r'\.(' + '|'.join(TYPES) + r')$', re.I)
+
+def media_type(f):
+    mime = f.mime_type or ''
+    if mime.startswith(('video/', 'audio/')):
+        return mime
+    m = EXT_RE.search(f.name or '')
+    return TYPES[m[1].lower()] if m else None
+
+# link yang boleh main dalam player: server sendiri sahaja
+OWN_HOSTS = {'43.156.120.217'}
+
+def check_link(url):
+    """-> 'play' (server sendiri), 'web' (buka website rasmi) atau None (ditolak)"""
+    try:
+        u = urlparse(url)
+        host = u.hostname
+    except ValueError:
+        return None
+    if u.scheme not in ('http', 'https') or not host or ' ' in url:
+        return None
+    if host in OWN_HOSTS:
+        return 'play'
+    if EXT_RE.search(u.path) or u.path.lower().endswith(('.m3u8', '.mpd')):
+        return None
+    return 'web'
+
 EP_RE = re.compile(r'(?:\bs\d{1,2})?(?:\b|(?<=\d))(?:episod|episode|ep|e(?=\d))\s*[\-:#]?\s*(\d{1,4})\b', re.I)
 
 def split_ep(text):
     """'Nama Drama EP3 (2025)' -> ('Nama Drama (2025)', 3)"""
-    text = ' '.join(re.sub(r'\.mp4$', '', text, flags=re.I).replace('_', ' ').split())
+    text = ' '.join(EXT_RE.sub('', text).replace('_', ' ').split())
     m = EP_RE.search(text)
     if not m:
         return text, 0
@@ -79,11 +113,12 @@ def save():
 
 bot = TelegramClient(D + '/bot', int(os.environ['API_ID']), os.environ['API_HASH'])
 
-HELP = ('Hantar video MP4 dengan caption = tajuk movie (tahun).\n'
+HELP = ('Hantar video / MP3 dengan caption = tajuk movie (tahun).\n'
         'Contoh: Kancil Hero (2025) #Aksi\n'
         'Drama: Nama Drama EP1 (2025) #Melayu\n'
         'Upload banyak episod: /drama Nama Drama (2025) #Melayu, hantar semua video ikut turutan, lepas tu /siap\n'
         '/buangdrama Nama Drama\n'
+        'Link: /link Filter | Tajuk | https://...\n'
         'Poster: hantar gambar, caption = nombor movie\n'
         '/kategori 3 Komedi\n/dev Nama - teks developer\n'
         '/list - senarai\n/buang 3 - buang movie\n/tajuk 3 Nama Baru\n/tahun 3 2025 - set tahun\n'
@@ -111,8 +146,9 @@ async def on_msg(e):
         save()
         return await e.reply('Poster disimpan.')
     if e.file:
-        if e.file.mime_type != 'video/mp4':
-            return await e.reply('Format MP4 je.')
+        mime = media_type(e.file)
+        if not mime:
+            return await e.reply('Hantar fail video atau audio je.')
         i = str(db['next'])
         db['next'] += 1
         drama = db.get('drama')
@@ -123,11 +159,11 @@ async def on_msg(e):
                 ep = max((m['ep'] for m in episodes(drama['title'])), default=0) + 1
             title, year, cat = drama['title'], drama['year'], drama['cat']
         else:
-            title, cat = split_cat(text or e.file.name or 'Movie ' + i)
+            title, cat = split_cat(text or EXT_RE.sub('', e.file.name or '') or 'Movie ' + i)
             title, ep = split_ep(title)
             title, year = split_year(title)
             title = title or 'Drama ' + i
-        item = {'title': title, 'year': year, 'cat': cat, 'msg': e.id, 'size': e.file.size}
+        item = {'title': title, 'year': year, 'cat': cat, 'msg': e.id, 'size': e.file.size, 'mime': mime}
         if ep:
             item['ep'] = ep
             old = episodes(title)
@@ -149,6 +185,19 @@ async def on_msg(e):
             await e.reply(out[n:n + 4000])
         if not out:
             await e.reply('Belum ada movie.')
+    elif cmd == '/link':
+        part = [p.strip() for p in arg.split('|', 2)]
+        if len(part) != 3 or not all(part):
+            return await e.reply('Cara guna: /link Filter | Tajuk | https://...')
+        kind = check_link(part[2])
+        if not kind:
+            return await e.reply('Link ditolak. Link video mesti dari server sendiri; link luar mesti halaman website.')
+        i = str(db['next'])
+        db['next'] += 1
+        title, year = split_year(part[1])
+        db['movies'][i] = {'title': title, 'year': year, 'cat': part[0].title(), 'url': part[2], 'web': kind == 'web'}
+        save()
+        await e.reply(f"Ditambah: {i}. {title} [{part[0].title()}] - {'buka website' if kind == 'web' else 'main dalam apps'}")
     elif cmd == '/drama' and arg:
         title, cat = split_cat(arg)
         title, year = split_year(title)
@@ -200,7 +249,7 @@ async def on_msg(e):
         await e.reply(HELP)
 
 async def listing(req):
-    movies = [{'id': i, 'title': info(m)[0], 'year': info(m)[1], 'cat': m.get('cat', ''), 'ep': m.get('ep', 0)}
+    movies = [{'id': i, 'title': info(m)[0], 'year': info(m)[1], 'cat': m.get('cat', ''), 'ep': m.get('ep', 0), 'url': m.get('url', ''), 'web': m.get('web', False)}
               for i, m in db['movies'].items()] if db['open'] else []
     return web.json_response({'name': db['name'], 'dev': dev_name(), 'open': db['open'], 'movies': movies})
 
@@ -214,7 +263,7 @@ def parse_range(header, size):
 
 async def stream(req):
     m = db['movies'].get(req.match_info['id'])
-    if not m or not db['open']:
+    if not m or 'msg' not in m or not db['open']:
         raise web.HTTPNotFound()
     size = m['size']
     rng = req.headers.get('Range')
@@ -224,7 +273,7 @@ async def stream(req):
     msg = await bot.get_messages(db['admin'], ids=m['msg'])
     if not msg or not msg.media:
         raise web.HTTPNotFound()
-    headers = {'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes',
+    headers = {'Content-Type': m.get('mime', 'video/mp4'), 'Accept-Ranges': 'bytes',
                'Content-Length': str(end - start + 1)}
     if rng:
         headers['Content-Range'] = f'bytes {start}-{end}/{size}'
@@ -252,6 +301,8 @@ async def poster(req):
     if not m or not db['open']:
         raise web.HTTPNotFound()
     own = m.get('poster')
+    if not own and 'msg' not in m:
+        raise web.HTTPNotFound()
     msg = await bot.get_messages(db['admin'], ids=own or m['msg'])
     img = await bot.download_media(msg, bytes, thumb=-1) if msg and msg.media else None
     if not img:

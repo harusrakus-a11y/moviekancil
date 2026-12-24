@@ -29,7 +29,8 @@ public class Main extends Activity {
     static final int ORANGE = 0xFFFF8A00, PINK = 0xFFFF2D6F;
 
     static class Movie {
-        String id, title, cat;
+        String id, title, cat, url;
+        boolean web;
         int year, ep;
         List<Movie> eps; // isi kalau drama
     }
@@ -256,6 +257,8 @@ public class Main extends Activity {
                     m.year = j.optInt("year", 0);
                     m.cat = j.optString("cat", "");
                     m.ep = j.optInt("ep", 0);
+                    m.url = j.optString("url", "");
+                    m.web = j.optBoolean("web", false);
                     fresh.add(m);
                 }
                 List<Movie> grouped = group(fresh);
@@ -488,19 +491,21 @@ public class Main extends Activity {
     }
 
     void play(Movie m) {
-        if (m.eps != null) episodes(m);
+        if (m.web) startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(m.url)));
+        else if (m.eps != null) episodes(m);
         else watch(Collections.singletonList(m), 0);
     }
 
     void watch(List<Movie> queue, int index) {
-        String[] ids = new String[queue.size()], names = new String[queue.size()];
+        String[] ids = new String[queue.size()], names = new String[queue.size()], urls = new String[queue.size()];
         for (int i = 0; i < ids.length; i++) {
             Movie m = queue.get(i);
             ids[i] = m.id;
+            urls[i] = m.url.isEmpty() ? SERVER + "/v/" + m.id : m.url;
             names[i] = m.ep == 0 ? m.title : m.title + " - " + L.t("Episod", "Episode", "Episode") + " " + m.ep;
         }
         startActivity(new Intent(this, Player.class)
-                .putExtra("ids", ids).putExtra("names", names).putExtra("index", index));
+                .putExtra("ids", ids).putExtra("names", names).putExtra("urls", urls).putExtra("index", index));
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 

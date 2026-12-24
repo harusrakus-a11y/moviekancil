@@ -150,7 +150,7 @@ public class Player extends Activity {
             finish();
             return true;
         });
-        video.setVideoURI(Uri.parse(Main.SERVER + "/v/" + id));
+        video.setVideoURI(Uri.parse(getIntent().getStringArrayExtra("urls")[index]));
         handler.post(tick);
     }
 

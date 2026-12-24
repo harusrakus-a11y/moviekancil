@@ -8,7 +8,7 @@ android {
         minSdk 23
         targetSdk 34
         versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger() + 10)
-        versionName "5.0"
+        versionName "7.0"
     }
     // kunci tandatangan tetap, supaya update tak perlu uninstall
     if (pass) {
