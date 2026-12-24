@@ -25,7 +25,7 @@ cat > $D/server.py <<'PY'
 import asyncio, json, os, re
 from urllib.parse import urlparse
 from aiohttp import web
-from telethon import TelegramClient, events
+from telethon import TelegramClient, events, Button
 
 D = '/opt/moviekancil/data'
 DB = D + '/db.json'
@@ -147,8 +147,82 @@ HELP = ('Hantar video / MP3 dengan caption = tajuk movie (tahun).\n'
         'Link: /link Filter | Tajuk | https://...\n'
         'Poster: hantar gambar, caption = nombor movie\n'
         '/kategori 3 Komedi\n/dev Nama - teks developer\n'
-        '/list - senarai\n/buang 3 - buang movie\n/tajuk 3 Nama Baru\n/tahun 3 2025 - set tahun\n'
+        '/list - senarai\n/buang Nama - cari lalu pilih nak buang (atau /buang 3 5)\n/tajuk 3 Nama Baru\n/tahun 3 2025 - set tahun\n'
         '/nama Nama Apps\n/tutup - tutup apps\n/buka - buka apps')
+
+PAGE = 8
+pending = {}  # id mesej menu -> pilihan buang
+
+def search(text):
+    """cari ikut nama; 'Nama S2' tapis season 2 sahaja"""
+    name, season = split_season(text)
+    if season:
+        hit = [i for i, m in db['movies'].items() if m.get('ep') and season_of(m) == season
+               and name.lower() in name_of(m).lower()]
+        if hit:
+            return hit
+    hit = [i for i, m in db['movies'].items() if text.lower() in name_of(m).lower()]
+    return sorted(hit, key=lambda i: (name_of(db['movies'][i]).lower(), season_of(db['movies'][i]),
+                                      db['movies'][i].get('ep', 0)))
+
+def label(i):
+    m = db['movies'][i]
+    ep = f" S{season_of(m)} EP{m['ep']}" if m.get('ep') else ''
+    return f'{name_of(m)[:35]}{ep} (no. {i})'
+
+def menu(p):
+    ids = [i for i in p['ids'] if i in db['movies']]
+    pages = max(1, (len(ids) + PAGE - 1) // PAGE)
+    p['page'] %= pages
+    part = ids[p['page'] * PAGE:(p['page'] + 1) * PAGE]
+    rows = [[Button.inline(('✅ ' if i in p['sel'] else '⬜ ') + label(i), f't:{i}'.encode())] for i in part]
+    if pages > 1:
+        rows.append([Button.inline('◀', b'prev'), Button.inline(f"{p['page'] + 1}/{pages}", b'none'),
+                     Button.inline('▶', b'next')])
+    rows.append([Button.inline(f"Buang yang dipilih ({len(p['sel'])})", b'del')])
+    rows.append([Button.inline(f'Buang SEMUA ({len(ids)})', b'all'), Button.inline('Batal', b'x')])
+    return rows
+
+def remove(ids):
+    gone = [i for i in ids if db['movies'].pop(i, None) is not None]
+    save()
+    return len(gone)
+
+async def ask_remove(e, hit):
+    p = {'ids': hit, 'sel': set(), 'page': 0}
+    sent = await e.respond(f'Jumpa {len(hit)}. Tekan yang nak dibuang:', buttons=menu(p))
+    pending[sent.id] = p
+
+@bot.on(events.CallbackQuery())
+async def on_button(e):
+    if e.sender_id != db['admin']:
+        return await e.answer()
+    p = pending.get(e.message_id)
+    if not p:
+        return await e.answer('Menu dah tamat. Taip /buang sekali lagi.', alert=True)
+    d = e.data.decode()
+    if d == 'x':
+        del pending[e.message_id]
+        return await e.edit('Dibatalkan.', buttons=None)
+    if d == 'del':
+        if not p['sel']:
+            return await e.answer('Belum pilih apa-apa.', alert=True)
+        del pending[e.message_id]
+        return await e.edit(f"{remove(p['sel'])} dibuang.", buttons=None)
+    if d == 'all':
+        n = len([i for i in p['ids'] if i in db['movies']])
+        return await e.edit(f'Pasti nak buang semua {n}?', buttons=[
+            [Button.inline(f'Ya, buang {n}', b'yes'), Button.inline('Tak jadi', b'back')]])
+    if d == 'yes':
+        del pending[e.message_id]
+        return await e.edit(f"{remove(p['ids'])} dibuang.", buttons=None)
+    if d == 'none':
+        return await e.answer()
+    if d.startswith('t:'):
+        p['sel'] ^= {d[2:]}
+    elif d in ('prev', 'next'):
+        p['page'] += 1 if d == 'next' else -1
+    await e.edit('Tekan yang nak dibuang:', buttons=menu(p))
 
 @bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def on_msg(e):
@@ -248,10 +322,16 @@ async def on_msg(e):
             del db['movies'][i]
         save()
         await e.reply(f'{len(found)} episod dibuang.')
-    elif cmd == '/buang' and num in db['movies']:
-        del db['movies'][num]
-        save()
-        await e.reply('Dibuang.')
+    elif cmd == '/buang' and arg:
+        nums = arg.replace(',', ' ').split()
+        if all(n in db['movies'] for n in nums):
+            await e.reply(f'{remove(nums)} dibuang.')
+        elif search(arg.strip()):
+            await ask_remove(e, search(arg.strip()))
+        else:
+            await e.reply('Tak jumpa.')
+    elif not text.startswith('/') and len(text) > 1 and search(text):
+        await ask_remove(e, search(text))
     elif cmd == '/tahun' and num in db['movies'] and re.fullmatch(r'(19|20)\d\d', rest):
         m = db['movies'][num]
         m['title'], m['year'] = info(m)[0], int(rest)
